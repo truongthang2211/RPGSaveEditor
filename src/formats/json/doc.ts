@@ -13,14 +13,16 @@
 export type JNode =
   | { k: 'object'; start: number; end: number; members: { key: string; value: JNode }[] }
   | { k: 'array'; start: number; end: number; items: JNode[] }
-  | { k: 'string'; start: number; end: number; value: string; embedded?: JDoc }
-  | { k: 'number'; start: number; end: number; value: number }
+  | { k: 'string'; start: number; end: number; value: string; embedded?: JDoc; tag?: string }
+  | { k: 'number'; start: number; end: number; value: number; tag?: string }
   | { k: 'boolean'; start: number; end: number; value: boolean }
   | { k: 'null'; start: number; end: number };
 
 export interface JDoc {
   text: string;
   root: JNode;
+  /** An XML property list read into the same nodes (see plist.ts); `tag` is then the element a number or text is in. */
+  syntax?: 'plist';
 }
 
 /** A key of an object or an index of an array. */

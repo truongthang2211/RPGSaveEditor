@@ -1,6 +1,7 @@
-import { CipherKind, detectCipher, encryptFor } from './cipher';
+import { CipherKind, detectCiphers, encryptFor } from './cipher';
 import { JDoc, parseDoc, sameNode } from './doc';
 import { candidatePasswords, PasswordRequiredError } from './es3crypto';
+import { looksLikePlist, parsePlistDoc } from './plist';
 
 /**
  * A JSON save: `save.json`, `slot1.json`..., the .es3 saves of Unity's Easy
@@ -9,6 +10,9 @@ import { candidatePasswords, PasswordRequiredError } from './es3crypto';
  * An edit replaces the value in the text of the file, so nothing else in it
  * changes: indentation, key order, `1.0`, escapes and numbers too large for a
  * double stay as they are. The file keeps its BOM and its compression.
+ *
+ * Some Unity games write an XML property list instead of JSON (see plist.ts):
+ * it is read into the same document, and edited the same way.
  */
 export interface JsonSave {
   /** The JSON text (without a BOM) and where each value is in it. */
@@ -38,9 +42,10 @@ export interface OpenOptions {
 
 const BOM = '﻿';
 
-/** Whether `text` is a JSON object or list (used to recognise a save by its content). */
+/** Whether `text` is a JSON object or list, or an XML property list (used to recognise a save by its content). */
 export function looksLikeJsonSave(text: string): boolean {
   const trimmed = text.replace(/^﻿/, '').trimStart();
+  if (looksLikePlist(trimmed)) return true;
   if (trimmed[0] !== '{' && trimmed[0] !== '[') return false;
   try {
     const value = JSON.parse(trimmed);
@@ -59,11 +64,12 @@ export function looksLikeJsonSave(text: string): boolean {
 export function parseJsonSave(text: string, extra: Partial<JsonSave> = {}): JsonSave {
   const bom = text.startsWith(BOM);
   const body = bom ? text.slice(1) : text;
+  const plist = looksLikePlist(body);
   let doc: JDoc;
   try {
-    doc = parseDoc(body);
+    doc = plist ? parsePlistDoc(body) : parseDoc(body);
   } catch (error) {
-    throw new Error(`Not a JSON file: ${(error as Error).message}`);
+    throw new Error(`${plist ? 'Not a valid XML save' : 'Not a JSON file'}: ${(error as Error).message}`);
   }
   if (doc.root.k !== 'object' && doc.root.k !== 'array') throw new Error('The JSON file has no object or list at its top level');
   return { doc, loaded: doc, bom, ...extra };
@@ -147,16 +153,18 @@ export async function parseJsonBytes(bytes: Uint8Array, { password, filePath, re
   try {
     return await parsePlainBytes(bytes);
   } catch (error) {
-    const cipher = detectCipher(bytes);
-    if (!cipher) throw error;
+    const ciphers = detectCiphers(bytes);
+    if (ciphers.length === 0) throw error;
     // Not plain JSON, but the shape of an encrypted save: try the password/key, or the usual ones.
     for (const candidate of password !== undefined ? [password] : candidatePasswords(filePath, remembered)) {
-      const plain = await cipher.decrypt(candidate);
-      if (!plain) continue;
-      try {
-        return { ...(await parsePlainBytes(plain)), bytes, password: candidate, cipher: cipher.kind, outerBom: cipher.bom };
-      } catch {
-        // A wrong password/key can still end with valid padding by chance.
+      for (const cipher of ciphers) {
+        const plain = await cipher.decrypt(candidate);
+        if (!plain) continue;
+        try {
+          return { ...(await parsePlainBytes(plain)), bytes, password: candidate, cipher: cipher.kind, outerBom: cipher.bom };
+        } catch {
+          // A wrong password/key can still end with valid padding by chance.
+        }
       }
     }
     throw new PasswordRequiredError(password !== undefined);

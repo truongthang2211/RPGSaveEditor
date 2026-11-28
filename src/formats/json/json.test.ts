@@ -7,7 +7,7 @@ import { jsonTree } from './tree';
 import { parseDoc } from './doc';
 import { assetStrings, GameSource, metadataLiterals, scanCombinations, scanSingles, scanSources, textRuns } from './gameScan';
 import { candidatePasswords, decryptEs3, encryptEs3, PasswordRequiredError } from './es3crypto';
-import { bytesToBase64, decryptAesEcb, encryptAesEcb, looksLikeAesEcbBase64 } from './aesEcb';
+import { bytesToBase64, decryptAesCbc, decryptAesEcb, encryptAesCbc, encryptAesEcb, looksLikeAesEcbBase64 } from './aesEcb';
 import { findFormat } from '..';
 import { TreeNode } from '../types';
 
@@ -146,10 +146,11 @@ describe('JSON saves', () => {
     expect(sameJsonData(parseJsonSave('{"a": 1.0}'), parseJsonSave('{"a": 2}'))).toBe(false);
   });
 
-  it('recognises .json, .es3 and .nson files and gets the game name from the folder', () => {
+  it('recognises .json, .es3, .nson and .bytes files and gets the game name from the folder', () => {
     expect(findFormat('C:/Games/Hero Quest/save.json')?.id).toBe('json');
     expect(findFormat('C:/Games/Hero Quest/GameSave001.nson')?.id).toBe('json');
     expect(findFormat('C:/Users/me/AppData/LocalLow/Studio/Game/SaveFile.es3')?.id).toBe('json');
+    expect(findFormat('C:/Users/me/AppData/LocalLow/Studio/Game/saveData/saveData1.bytes')?.id).toBe('json');
     expect(jsonGameName('C:/Games/Hero Quest/saves/slot1.json')).toBe('Hero Quest');
     expect(jsonGameName('/home/me/Downloads/save1.json')).toBe('Downloads');
     expect(jsonGameName('/home/me/SaveFile.es3')).toBe('me');
@@ -334,6 +335,90 @@ describe('encrypted Easy Save saves', () => {
     expect(list).toContain('Game');
     expect(list).toContain('password');
     expect(new Set(list).size).toBe(list.length);
+  });
+});
+
+describe('XML property-list saves (some Unity games write these instead of JSON)', () => {
+  const xml = [
+    '<plist version="1.0">',
+    '  <Dictionary>',
+    '    <key>playerName</key>',
+    '    <string>Ann &amp; Co</string>',
+    '    <key>day</key>',
+    '    <int>12</int>',
+    '    <key>speed</key>',
+    '    <float>0.5</float>',
+    '    <key>met</key>',
+    '    <true />',
+    '    <key>note</key>',
+    '    <null />',
+    '    <key>pos</key>',
+    '    <Vector3>1,2,3</Vector3>',
+    '    <key>empty</key>',
+    '    <List />',
+    '    <key>bag</key>',
+    '    <Dictionary>',
+    '      <key>apples</key>',
+    '      <int>3</int>',
+    '    </Dictionary>',
+    '  </Dictionary>',
+    '</plist>',
+  ].join('\r\n');
+
+  it('lists its values by name, with their XML types', () => {
+    const save = parseJsonSave(xml);
+    expect(looksLikeJsonSave(xml)).toBe(true);
+    expect(names(save)).toEqual(['playerName', 'day', 'speed', 'met', 'bag.apples']);
+    expect(variable(save, 'playerName')).toMatchObject({ value: 'Ann & Co', type: 'String' });
+    expect(variable(save, 'day')).toMatchObject({ value: 12, type: 'Integer', integer: true });
+    expect(variable(save, 'speed')).toMatchObject({ value: 0.5, type: 'Float' });
+    const pos = jsonTree.roots(save).find((node) => node.key === 'pos');
+    expect(pos).toMatchObject({ type: 'Vector3', value: '1,2,3' });
+    expect(pos?.editable).toBeUndefined(); // shown, not edited
+  });
+
+  it('replaces just the edited elements, escaping text, and keeps <int> a whole C# int', () => {
+    const save = parseJsonSave(xml);
+    let edited = set(save, variable(save, 'day'), 99);
+    edited = set(edited, variable(edited, 'met'), false);
+    edited = set(edited, variable(edited, 'playerName'), 'a<b>');
+    edited = set(edited, variable(edited, 'bag.apples'), 7);
+    const text = serializeJsonSave(edited);
+    expect(text).toBe(
+      xml.replace('<int>12</int>', '<int>99</int>').replace('<true />', '<false />').replace('Ann &amp; Co', 'a&lt;b&gt;').replace('<int>3</int>', '<int>7</int>'),
+    );
+    expect(variable(parseJsonSave(text), 'playerName').value).toBe('a<b>');
+    expect(() => set(save, variable(save, 'day'), 1.5)).toThrow(/whole number/);
+    expect(() => set(save, variable(save, 'day'), 2 ** 31)).toThrow(/whole number/);
+    expect(serializeJsonSave(set(edited, variable(edited, 'playerName'), 'Ann & Co'))).toContain('Ann &amp; Co'); // the file's own text back
+  });
+
+  it('opens one encrypted with AES-CBC (the key as the IV too), and writes it back encrypted', async () => {
+    const KEY = 'Xk3!qRzN8pL1maYt';
+    const plain = new TextEncoder().encode(xml);
+    const locked = encryptAesCbc(plain, KEY);
+    expect(decryptAesCbc(locked, KEY)).toEqual(plain);
+    expect(decryptAesCbc(locked, 'not-the-key-used!')).toBeNull();
+    expect(jsonFormat.sniff!(locked)).toBe(true); // recognised by its content, whatever its extension
+    await expect(parseJsonBytes(locked)).rejects.toBeInstanceOf(PasswordRequiredError);
+
+    const save = await parseJsonBytes(locked, { password: KEY });
+    expect(save.cipher).toBe('aesCbc');
+    expect(await serializeJsonBytes(save)).toBe(locked);
+    const reopened = await parseJsonBytes(await serializeJsonBytes(set(save, variable(save, 'day'), 5)), { password: KEY });
+    expect(variable(reopened, 'day').value).toBe(5);
+  });
+
+  it('finds the key among the strings of the game code', async () => {
+    const KEY = 'Xk3!qRzN8pL1maYt';
+    const dll = new Uint8Array([...'xx' + KEY + 'yy'].flatMap((char) => (char === 'x' || char === 'y' ? [0x01, 0x01] : [char.charCodeAt(0), 0])));
+    const source: GameSource = { name: 'Assembly-CSharp.dll', kind: 'dll', chunks: async function* () { yield dll; } };
+    const { password } = await scanSingles(encryptAesCbc(new TextEncoder().encode(xml), KEY), [source]);
+    expect(password).toBe(KEY);
+  });
+
+  it('does not take a text file of a fitting length for an encrypted save', () => {
+    expect(jsonFormat.sniff!(new TextEncoder().encode('just some notes!'))).toBe(false);
   });
 });
 
@@ -532,15 +617,18 @@ describe('Naninovel saves', () => {
   });
 });
 
-// Real JSON saves dropped into save_files/ (git-ignored): .json and Naninovel's .nson.
+// Real saves dropped into save_files/ (git-ignored): .json, Naninovel's .nson, Easy Save's .es3 and Unity .bytes.
+// An encrypted one opens with the key in `<file>.key` next to it, when there is one.
 const dir = join(process.cwd(), 'save_files');
-const realSaves = existsSync(dir) ? readdirSync(dir).filter((f) => /\.(json|nson|es3)$/i.test(f)) : [];
+const realSaves = existsSync(dir) ? readdirSync(dir).filter((f) => /\.(json|nson|es3|bytes)$/i.test(f)) : [];
+const keyFor = (file: string) => (existsSync(join(dir, `${file}.key`)) ? readFileSync(join(dir, `${file}.key`), 'utf8').trim() : undefined);
 
 describe.skipIf(realSaves.length === 0)('real JSON saves', () => {
   it.each(realSaves)('%s: writes back unchanged, and an edit changes only that value', async (file) => {
     const bytes = new Uint8Array(readFileSync(join(dir, file)));
     // A save locked with a password the app can't find is asked for in the app.
-    const save = await parseJsonBytes(bytes).catch((error) => (error instanceof PasswordRequiredError ? null : Promise.reject(error)));
+    const password = keyFor(file);
+    const save = await parseJsonBytes(bytes, { password }).catch((error) => (error instanceof PasswordRequiredError ? null : Promise.reject(error)));
     if (!save) return;
     expect(await serializeJsonBytes(save)).toEqual(bytes);
 
@@ -561,8 +649,10 @@ describe.skipIf(realSaves.length === 0)('real JSON saves', () => {
     }
     expect(before.slice(start, endBefore).length).toBeLessThan(25);
     expect(after.slice(start, endAfter).length).toBeLessThan(25);
-    const back = await parseJsonBytes(await serializeJsonBytes(edited));
+    const back = await parseJsonBytes(await serializeJsonBytes(edited), { password });
     expect(variable(back, target.name).value).toBe(value + 1);
-    expect(serializeJsonSave(set(edited, variable(edited, target.name), value))).toBe(serializeJsonSave(save));
+    const reverted = set(edited, variable(edited, target.name), value);
+    expect(serializeJsonSave(reverted)).toBe(serializeJsonSave(save));
+    expect(await serializeJsonBytes(reverted)).toEqual(bytes); // encrypted again exactly as the file was
   });
 });

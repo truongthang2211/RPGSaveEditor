@@ -1,6 +1,6 @@
 import { listDir, openRandomAccess, readBinary } from '../../utils/fileUtils';
 import { ancestorDirs, pathSegments } from '../../utils/path';
-import { detectCipher, DetectedCipher } from './cipher';
+import { detectCiphers, DetectedCipher } from './cipher';
 import { parseJsonBytes } from './save';
 
 /**
@@ -111,9 +111,9 @@ export interface ScanOptions {
 // (not one at a time) is what makes this fast; past a few hundred it stops helping.
 const BATCH = 256;
 
-/** Tries a batch of candidate passwords against `save` (whose encryption `cipher` already recognised); the one that opens it, if any. */
-async function tryBatch(save: Uint8Array, cipher: DetectedCipher, batch: string[]): Promise<string | null> {
-  const fits = await Promise.all(batch.map((word) => cipher.fits(word)));
+/** Tries a batch of candidate passwords against `save` (whose possible encryptions `ciphers` already recognised); the one that opens it, if any. */
+async function tryBatch(save: Uint8Array, ciphers: DetectedCipher[], batch: string[]): Promise<string | null> {
+  const fits = await Promise.all(batch.map(async (word) => (await Promise.all(ciphers.map((cipher) => cipher.fits(word)))).some(Boolean)));
   for (let j = 0; j < batch.length; j++) {
     if (!fits[j]) continue;
     // A wrong password/key gets past the fast check now and then: the text must be JSON too.
@@ -135,8 +135,8 @@ export interface SinglesResult {
 
 /** Tries each string found in `sources` on its own as the password of `save` (the fast pass). */
 export async function scanSingles(save: Uint8Array, sources: GameSource[], { signal, onProgress }: Pick<ScanOptions, 'signal' | 'onProgress'> = {}): Promise<SinglesResult> {
-  const cipher = detectCipher(save);
-  if (!cipher) return { password: null, pieces: [] }; // not actually (recognisably) encrypted
+  const ciphers = detectCiphers(save);
+  if (ciphers.length === 0) return { password: null, pieces: [] }; // not actually (recognisably) encrypted
 
   const tried = new Set<string>();
   const pieces = new Set<string>();
@@ -149,7 +149,7 @@ export async function scanSingles(save: Uint8Array, sources: GameSource[], { sig
         if (signal?.aborted) return { password: null, pieces: [...pieces] };
         const batch = words.slice(i, i + BATCH);
         batch.forEach((word) => tried.add(word));
-        const hit = await tryBatch(save, cipher, batch);
+        const hit = await tryBatch(save, ciphers, batch);
         if (hit !== null) return { password: hit, pieces: [...pieces] };
         onProgress?.({ tried: tried.size, file: source.name });
       }
@@ -160,8 +160,8 @@ export async function scanSingles(save: Uint8Array, sources: GameSource[], { sig
 
 /** Tries two of `pieces` put together as the password of `save` (the slow pass): no file access, so a prior `scanSingles`'s pieces can be reused. */
 export async function scanCombinations(save: Uint8Array, pieces: string[], { signal, onProgress }: Pick<ScanOptions, 'signal' | 'onProgress'> = {}): Promise<string | null> {
-  const cipher = detectCipher(save);
-  if (!cipher) return null;
+  const ciphers = detectCiphers(save);
+  if (ciphers.length === 0) return null;
 
   // First the pieces without the punctuation of identifiers and paths (far fewer), then all of them.
   const all = pieces;
@@ -179,7 +179,7 @@ export async function scanCombinations(save: Uint8Array, pieces: string[], { sig
       const list = also && isLikelyPiece(first) ? seconds : also ? all : seconds;
       for (let i = 0; i < list.length; i += BATCH) {
         if (signal?.aborted) return null;
-        const hit = await tryBatch(save, cipher, list.slice(i, i + BATCH).map((second) => first + second));
+        const hit = await tryBatch(save, ciphers, list.slice(i, i + BATCH).map((second) => first + second));
         if (hit !== null) return hit;
         done += Math.min(BATCH, list.length - i);
       }
