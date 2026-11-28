@@ -1,5 +1,6 @@
 import { SaveTree, TreeNode, TreeValue } from '../types';
-import { containerOf, JNode, literalAt, nodeAt, parseDoc, patchText, Step } from './doc';
+import { containerOf, JDoc, JNode, literalAt, nodeAt, parseDoc, patchText, Step } from './doc';
+import { parsePlistDoc, plistLiteral } from './plist';
 import { JsonSave } from './save';
 
 type Ref = readonly Step[];
@@ -16,7 +17,8 @@ function toTreeNode(node: JNode, ref: Ref, key: string): TreeNode {
   const base = { id: ref.join('/'), key, ref };
   switch (node.k) {
     case 'number':
-      return { ...base, type: 'Number', value: node.value, editable: 'number', hasChildren: false };
+      if (node.tag === 'int') return { ...base, type: 'Integer', value: node.value, editable: 'number', integer: true, hasChildren: false };
+      return { ...base, type: node.tag === 'float' ? 'Float' : node.tag === 'double' ? 'Double' : 'Number', value: node.value, editable: 'number', hasChildren: false };
     case 'boolean':
       return { ...base, type: 'Boolean', value: node.value, editable: 'boolean', hasChildren: false };
     case 'null':
@@ -26,6 +28,8 @@ function toTreeNode(node: JNode, ref: Ref, key: string): TreeNode {
         const count = countOf(node);
         return { ...base, type: 'JSON text', summary: node.embedded.root.k === 'array' ? `Array(${count})` : `${count} keys`, hasChildren: count > 0 };
       }
+      // Text in an XML element other than <string> (a Vector3...): shown, not edited.
+      if (node.tag) return { ...base, type: node.tag, value: node.value, hasChildren: false };
       if (node.value.length > LONG_TEXT) return { ...base, type: 'String', summary: `${node.value.length.toLocaleString('en-US')} characters`, hasChildren: false };
       return { ...base, type: 'String', value: node.value, editable: 'string', hasChildren: false };
     }
@@ -55,7 +59,8 @@ function childrenOf(node: JNode, ref: Ref): TreeNode[] {
 }
 
 /** Whether `value` can replace `old`: the same kind of value, and finite for numbers. */
-const checked = (old: JNode, value: TreeValue, key: string): string => {
+const checked = (doc: JDoc, old: JNode, value: TreeValue, key: string): string => {
+  if (doc.syntax === 'plist') return plistLiteral(old, value, key);
   if (old.k === 'number' && typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (old.k === 'boolean' && typeof value === 'boolean') return String(value);
   if (old.k === 'string' && !old.embedded && typeof value === 'string') return JSON.stringify(value);
@@ -80,12 +85,13 @@ export const jsonTree: SaveTree<JsonSave> = {
     const ref = treeNode.ref as Ref;
     const old = nodeAt(save.doc, ref);
     if (!old) throw new Error(`No such value: ${ref.join('.')}`);
-    let literal = checked(old, value, ref.join('.'));
+    let literal = checked(save.doc, old, value, ref.join('.'));
     // Setting a value to what it is keeps the text as it is (`1.0` stays `1.0`).
     if ((old.k === 'number' || old.k === 'boolean' || old.k === 'string') && old.value === value) return save;
     // Setting it back to what it was when the file was opened restores the file's own text for it.
     const original = nodeAt(save.loaded, ref);
     if (original && original.k === old.k && 'value' in original && original.value === value) literal = literalAt(save.loaded, ref) ?? literal;
-    return { ...save, doc: parseDoc(patchText(save.doc, ref, literal)) };
+    const text = patchText(save.doc, ref, literal);
+    return { ...save, doc: save.doc.syntax === 'plist' ? parsePlistDoc(text) : parseDoc(text) };
   },
 };
