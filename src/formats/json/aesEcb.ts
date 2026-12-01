@@ -93,3 +93,38 @@ export function aesEcbKeyFits(cipher: Uint8Array, password: string): boolean {
   const lastBlock = new aesjs.ModeOfOperation.ecb(key).decrypt(cipher.slice(cipher.length - BLOCK));
   return unpad(lastBlock) !== null;
 }
+
+/*
+ * The same kind of hand-rolled encryption, in CBC mode: raw binary (no Base64)
+ * with the key string's first 16 bytes as both the key and the IV, another
+ * common pattern (`Key = IV = Encoding.UTF8.GetBytes(KEY)`).
+ * shortcut: only IV = key is tried; a game with a separate IV constant would need both found.
+ */
+
+const xorInto = (block: Uint8Array, previous: Uint8Array) => block.map((byte, i) => byte ^ previous[i]);
+
+/** The decrypted bytes, or null when `password` is too short for a key, or wrong (the padding doesn't check out). */
+export function decryptAesCbc(cipher: Uint8Array, password: string): Uint8Array | null {
+  const key = keyFor(password);
+  if (!key || cipher.length === 0 || cipher.length % BLOCK !== 0) return null;
+  try {
+    return unpad(new aesjs.ModeOfOperation.cbc(key, key).decrypt(cipher));
+  } catch {
+    return null;
+  }
+}
+
+export function encryptAesCbc(plain: Uint8Array, password: string): Uint8Array {
+  const key = keyFor(password);
+  if (!key) throw new Error('This save needs a key of at least 16 characters.');
+  return new aesjs.ModeOfOperation.cbc(key, key).encrypt(pkcs7(plain));
+}
+
+/** Like aesEcbKeyFits: in CBC the last block decrypts on its own too, given the block before it (or the IV). */
+export function aesCbcKeyFits(cipher: Uint8Array, password: string): boolean {
+  const key = keyFor(password);
+  if (!key || cipher.length < BLOCK || cipher.length % BLOCK !== 0) return false;
+  const previous = cipher.length === BLOCK ? key : cipher.slice(cipher.length - 2 * BLOCK, cipher.length - BLOCK);
+  const lastBlock = new aesjs.ModeOfOperation.ecb(key).decrypt(cipher.slice(cipher.length - BLOCK));
+  return unpad(xorInto(lastBlock, previous)) !== null;
+}

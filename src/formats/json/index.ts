@@ -2,11 +2,13 @@ import { readBinary, writeBinary } from '../../utils/fileUtils';
 import { readSetting, writeSetting } from '../../utils/storage';
 import { fileNameFromPath, hasExtension, pathSegments } from '../../utils/path';
 import { NamedVariable, SaveEditor, SaveFormat, TreeNode } from '../types';
+import { looksLikeEncryptedSave } from './cipher';
 import { naninovelVariables } from './naninovel';
 import { JsonSave, looksLikeJsonBytes, parseJsonBytes, sameJsonData, serializeJsonBytes } from './save';
 import { jsonTree } from './tree';
 
-export const JSON_EXTENSIONS = ['json', 'es3', 'nson'] as const;
+/** `.bytes` is Unity's generic extension for a binary or text asset, which some games keep their (often encrypted) saves under. */
+export const JSON_EXTENSIONS = ['json', 'es3', 'nson', 'bytes'] as const;
 
 /** Folders that only hold the saves: the game is the one above. */
 const SAVE_DIRS = ['save', 'saves', 'savedata', 'data', 'userdata'];
@@ -125,12 +127,12 @@ const jsonEditor: SaveEditor<JsonSave> = {
 export const jsonFormat: SaveFormat<JsonSave> = {
   id: 'json',
   label: 'JSON saves (Unity Easy Save, Naninovel)',
-  hint: 'Plain .json saves from games written in JavaScript, Unity .es3 saves (a password is asked for when they are encrypted), Unity saves with a game-specific hand-rolled encryption, Naninovel .json/.nson saves, and other plain-JSON saves under a game-specific extension (recognised by their content).',
+  hint: 'Plain .json saves from games written in JavaScript, Unity .es3 saves (a password is asked for when they are encrypted), Unity saves with a game-specific hand-rolled encryption, Unity saves written as an XML property list (.bytes), Naninovel .json/.nson saves, and other plain-JSON saves under a game-specific extension (recognised by their content).',
   extensions: JSON_EXTENSIONS,
   matches: (filePath) => hasExtension(filePath, JSON_EXTENSIONS),
-  // A save kept as plain JSON text under some other extension (no compression, no encryption): this is the
+  // A save kept as plain JSON/XML text, or encrypted, under some other extension: this is the
   // fallback format for that, tried only once no extension matches any format (see detectFormat).
-  sniff: looksLikeJsonBytes,
+  sniff: (bytes) => looksLikeJsonBytes(bytes) || looksLikeEncryptedSave(bytes),
   pages: ['Variables', 'Advanced'],
 
   async read(filePath, options) {
