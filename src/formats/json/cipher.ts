@@ -2,7 +2,7 @@ import { aesCbcKeyFits, aesEcbKeyFits, base64ToBytes, bytesToBase64, decryptAesC
 import { decryptEs3, encryptEs3, looksEncrypted, passwordFits } from './es3crypto';
 
 /** The encryption schemes a save's bytes can be: Easy Save's, or the hand-rolled AES ones (see aesEcb.ts). */
-export type CipherKind = 'es3' | 'aesEcb' | 'aesCbc';
+export type CipherKind = 'es3' | 'aesEcb' | 'aesEcbBin' | 'aesCbc';
 
 export interface DetectedCipher {
   kind: CipherKind;
@@ -41,6 +41,7 @@ export function detectCiphers(bytes: Uint8Array): DetectedCipher[] {
   return [
     { kind: 'es3', bom: false, fits: (candidate) => passwordFits(bytes, candidate), decrypt: (candidate) => decryptEs3(bytes, candidate) },
     { kind: 'aesCbc', bom: false, fits: (candidate) => aesCbcKeyFits(bytes, candidate), decrypt: (candidate) => decryptAesCbc(bytes, candidate) },
+    { kind: 'aesEcbBin', bom: false, fits: (candidate) => aesEcbKeyFits(bytes, candidate), decrypt: (candidate) => decryptAesEcb(bytes, candidate) },
   ];
 }
 
@@ -59,6 +60,7 @@ export function looksLikeEncryptedSave(bytes: Uint8Array): boolean {
 /** Encrypts `plain` back into a file's bytes for the given cipher kind. */
 export async function encryptFor(kind: CipherKind, plain: Uint8Array, password: string, bom: boolean): Promise<Uint8Array> {
   if (kind === 'aesEcb') return new TextEncoder().encode((bom ? '﻿' : '') + bytesToBase64(encryptAesEcb(plain, password)));
+  if (kind === 'aesEcbBin') return encryptAesEcb(plain, password);
   if (kind === 'aesCbc') return encryptAesCbc(plain, password);
   return encryptEs3(plain, password);
 }

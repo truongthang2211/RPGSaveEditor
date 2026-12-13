@@ -84,7 +84,7 @@ const WindowEvents: React.FC = () => {
     <Overlay>
       <DropBox>
         Drop the save file to open it
-        <Hint>{supportedExtensionsText()}</Hint>
+        <Hint>{supportedExtensionsText()}, or a game's own extension (recognised by content)</Hint>
       </DropBox>
     </Overlay>
   );
