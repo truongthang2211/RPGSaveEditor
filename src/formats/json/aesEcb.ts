@@ -7,7 +7,8 @@ import aesjs from 'aes-js';
  * code (a class with an `Encrypt`/`Decrypt` pair and a private key constant,
  * a fairly common pattern) rather than a password the player enters, and
  * with no PBKDF2 like Easy Save's. The ciphertext is Base64 text, often
- * written out with a BOM like any other text file. Browsers' Web Crypto API
+ * written out with a BOM like any other text file; some games write the raw
+ * cipher bytes instead, with no Base64 (the `aesEcbBin` cipher). Browsers' Web Crypto API
  * has no AES-ECB, so this uses the `aes-js` package instead.
  */
 const BLOCK = 16;

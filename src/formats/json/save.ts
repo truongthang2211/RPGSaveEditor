@@ -24,6 +24,8 @@ export interface JsonSave {
   bom: boolean;
   /** gzip (Easy Save), raw DEFLATE, or zlib-wrapped DEFLATE (Naninovel). */
   compression?: 'gzip' | 'deflate' | 'zlib';
+  /** The text inside the compression is one MessagePack string (a header with its length, then the text); written back with the new length. */
+  messagePack?: boolean;
   /** The password/key of an encrypted save (written back with it), and which scheme it's for. */
   password?: string;
   cipher?: CipherKind;
@@ -90,6 +92,28 @@ async function pipe(data: Uint8Array, stream: CompressionStream | DecompressionS
 
 const isGzip = (bytes: Uint8Array) => bytes[0] === 0x1f && bytes[1] === 0x8b;
 
+/** The bytes after a MessagePack string header (`da` + 2-byte length...), when the length is exactly what follows; else null. */
+function stripMessagePackHeader(bytes: Uint8Array): Uint8Array | null {
+  const first = bytes[0];
+  let header = 0;
+  let length = 0;
+  if (first >= 0xa0 && first <= 0xbf) [header, length] = [1, first & 0x1f];
+  else if (first === 0xd9) [header, length] = [2, bytes[1]];
+  else if (first === 0xda) [header, length] = [3, (bytes[1] << 8) | bytes[2]];
+  else if (first === 0xdb) [header, length] = [5, ((bytes[1] << 24) | (bytes[2] << 16) | (bytes[3] << 8) | bytes[4]) >>> 0];
+  return header > 0 && length === bytes.length - header ? bytes.subarray(header) : null;
+}
+
+/** The shortest MessagePack string header for `bytes`, as MessagePack writers do. */
+function withMessagePackHeader(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const n = bytes.length;
+  const header = n < 32 ? [0xa0 | n] : n < 256 ? [0xd9, n] : n < 65536 ? [0xda, n >> 8, n & 0xff] : [0xdb, n >>> 24, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+  const result = new Uint8Array(header.length + n);
+  result.set(header);
+  result.set(bytes, header.length);
+  return result;
+}
+
 const NOT_JSON = "This file isn't JSON text, so it is not a save the app can read.";
 
 const decodeUtf8 = (bytes: Uint8Array): string | null => {
@@ -119,11 +143,19 @@ export const looksLikeJsonBytes = (bytes: Uint8Array): boolean => {
 async function parsePlainBytes(bytes: Uint8Array): Promise<JsonSave> {
   let compression: JsonSave['compression'];
   let text: string | null = null;
+  let messagePack: boolean | undefined;
   if (isGzip(bytes)) {
+    let inflated: Uint8Array;
     try {
-      text = decodeUtf8(await pipe(bytes, new DecompressionStream('gzip')));
+      inflated = await pipe(bytes, new DecompressionStream('gzip'));
     } catch {
       throw new Error('This file is compressed, but not in a way the app can read');
+    }
+    text = decodeUtf8(inflated);
+    const unprefixed = text !== null && looksLikeJsonSave(text) ? null : stripMessagePackHeader(inflated);
+    if (unprefixed) {
+      text = decodeUtf8(unprefixed);
+      messagePack = true;
     }
     compression = 'gzip';
   } else {
@@ -146,7 +178,7 @@ async function parsePlainBytes(bytes: Uint8Array): Promise<JsonSave> {
     }
   }
   if (text === null || !looksLikeJsonSave(text)) throw new Error(NOT_JSON);
-  return parseJsonSave(text, { bytes, compression });
+  return parseJsonSave(text, { bytes, compression, messagePack });
 }
 
 export async function parseJsonBytes(bytes: Uint8Array, { password, filePath, remembered }: OpenOptions = {}): Promise<JsonSave> {
@@ -179,7 +211,8 @@ export async function serializeJsonBytes(save: JsonSave): Promise<Uint8Array> {
 }
 
 async function serializePlain(save: JsonSave): Promise<Uint8Array> {
-  const bytes = new TextEncoder().encode(serializeJsonSave(save));
+  let bytes = new TextEncoder().encode(serializeJsonSave(save));
+  if (save.messagePack) bytes = withMessagePackHeader(bytes);
   if (save.compression === 'gzip') return pipe(bytes, new CompressionStream('gzip'));
   if (save.compression === 'deflate') return pipe(bytes, new CompressionStream('deflate-raw'));
   if (save.compression === 'zlib') return pipe(bytes, new CompressionStream('deflate'));

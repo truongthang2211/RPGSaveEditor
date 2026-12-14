@@ -41,7 +41,7 @@ async function formatFor(filePath: string): Promise<SaveFormat> {
   if (!format) {
     const reason = notASaveReason(filePath);
     if (reason) throw new Error(reason);
-    throw new Error(`Invalid file type! Please upload a ${supportedExtensionsText()} file.`);
+    throw new Error(`Invalid file type! Please upload a ${supportedExtensionsText()} file. A plain-text (JSON/XML) or encrypted save under a game's own extension can still be opened (pick "All Files" in the Open dialog, or drop it here): it is recognised by its content.`);
   }
   return format;
 }

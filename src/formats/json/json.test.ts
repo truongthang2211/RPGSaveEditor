@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { jsonFormat, jsonGameName } from './index';
 import { looksLikeJsonSave, parseJsonBytes, parseJsonSave, sameJsonData, serializeJsonBytes, serializeJsonSave } from './save';
 import { jsonTree } from './tree';
@@ -407,6 +408,33 @@ describe('XML property-list saves (some Unity games write these instead of JSON)
     expect(await serializeJsonBytes(save)).toBe(locked);
     const reopened = await parseJsonBytes(await serializeJsonBytes(set(save, variable(save, 'day'), 5)), { password: KEY });
     expect(variable(reopened, 'day').value).toBe(5);
+  });
+
+  it('opens raw AES-ECB (no Base64) holding gzip of a MessagePack string, and writes the new length back', async () => {
+    const KEY = '(H+MbQeThWmZq4t7';
+    const json = JSON.stringify({ day: 3, note: 'x'.repeat(20000) }); // > 255 bytes: a str16 header
+    const text = new TextEncoder().encode(json);
+    const prefixed = new Uint8Array([0xda, text.length >> 8, text.length & 0xff, ...text]);
+    const locked = encryptAesEcb(new Uint8Array(gzipSync(prefixed)), KEY);
+    expect(jsonFormat.sniff!(locked)).toBe(true);
+
+    const save = await parseJsonBytes(locked, { password: KEY });
+    expect(save.cipher).toBe('aesEcbBin');
+    expect(save.messagePack).toBe(true);
+    expect(await serializeJsonBytes(save)).toBe(locked); // untouched: the file's own bytes
+
+    const edited = await serializeJsonBytes(set(save, variable(save, 'day'), 123456));
+    const inner = gunzipSync(decryptAesEcb(edited, KEY)!);
+    const newText = new TextDecoder().decode(inner.subarray(3));
+    expect(newText).toContain('"day":123456');
+    expect(inner[0]).toBe(0xda);
+    expect((inner[1] << 8) | inner[2]).toBe(inner.length - 3); // the length matches the new text
+    expect(variable(await parseJsonBytes(edited, { password: KEY }), 'day').value).toBe(123456);
+  });
+
+  it('leaves gzip JSON without a MessagePack header alone', async () => {
+    const save = await parseJsonBytes(new Uint8Array(gzipSync('{"a":1}')));
+    expect(save.messagePack).toBeUndefined();
   });
 
   it('finds the key among the strings of the game code', async () => {
